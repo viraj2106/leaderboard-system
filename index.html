@@ -1,6 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Leaderboard App</title>
 
     <link href="https://fonts.googleapis.com/css2?family=Poppins&display=swap" rel="stylesheet">
@@ -12,12 +14,13 @@
             color: white;
             text-align: center;
             margin: 0;
+            min-height: 100vh;
         }
 
         .container {
             max-width: 500px;
             margin: 50px auto;
-            background: rgba(0,0,0,0.3);
+            background: rgba(0, 0, 0, 0.3);
             padding: 20px;
             border-radius: 15px;
         }
@@ -27,6 +30,7 @@
             margin: 5px;
             border-radius: 8px;
             border: none;
+            font-family: inherit;
         }
 
         button {
@@ -36,6 +40,7 @@
             background: #00c9a7;
             color: white;
             cursor: pointer;
+            font-family: inherit;
         }
 
         button:hover {
@@ -56,6 +61,13 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 10px;
+        }
+
+        li .name {
+            flex: 1;
+            text-align: left;
+            overflow-wrap: anywhere;
         }
 
         .delete-btn {
@@ -69,6 +81,12 @@
 
         .delete-btn:hover {
             background: darkred;
+        }
+
+        .empty {
+            background: transparent;
+            color: rgba(255, 255, 255, 0.8);
+            justify-content: center;
         }
 
         #status {
@@ -85,12 +103,12 @@
     <h1>🏆 Leaderboard</h1>
 
     <!-- Filters -->
-    <select id="game">
+    <select id="game" aria-label="Game">
         <option value="cricket">Cricket</option>
         <option value="football">Football</option>
     </select>
 
-    <select id="level">
+    <select id="level" aria-label="Level">
         <option value="national">National</option>
         <option value="state">State</option>
         <option value="international">International</option>
@@ -99,9 +117,9 @@
     <br><br>
 
     <!-- Inputs -->
-    <input id="username" placeholder="Enter name">
-    <input id="score" placeholder="Enter score">
-    <button onclick="addScore()">Add</button>
+    <input id="username" placeholder="Enter name" maxlength="30" aria-label="Player name">
+    <input id="score" type="number" placeholder="Enter score" aria-label="Score">
+    <button id="addBtn">Add</button>
 
     <p id="status">🟢 Live</p>
 
@@ -110,70 +128,134 @@
 </div>
 
 <script>
-let autoRefreshInterval;
+const REFRESH_MS = 3000;
+
+const gameEl = document.getElementById("game");
+const levelEl = document.getElementById("level");
+const usernameEl = document.getElementById("username");
+const scoreEl = document.getElementById("score");
+const statusEl = document.getElementById("status");
+const listEl = document.getElementById("list");
+
+let isLoading = false;
 
 function getFilters() {
-    const game = document.getElementById("game").value;
-    const level = document.getElementById("level").value;
-    return { game, level };
+    return { game: gameEl.value, level: levelEl.value };
+}
+
+function setStatus(online) {
+    statusEl.textContent = online ? "🟢 Live" : "🔴 Can't reach server, retrying...";
 }
 
 async function addScore() {
-    const username = document.getElementById("username").value;
-    const score = document.getElementById("score").value;
-    const { game, level } = getFilters();
+    const username = usernameEl.value.trim();
+    const score = scoreEl.value.trim();
 
-    await fetch(`/add?username=${username}&score=${score}&game=${game}&level=${level}`);
-    loadLeaderboard();
+    if (!username || score === "") {
+        alert("Please enter both a name and a score.");
+        return;
+    }
+
+    try {
+        const res = await fetch("/add", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, score, ...getFilters() })
+        });
+
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            alert(data.error || "Could not add score.");
+            return;
+        }
+
+        usernameEl.value = "";
+        scoreEl.value = "";
+        loadLeaderboard();
+    } catch (err) {
+        setStatus(false);
+    }
 }
 
 async function deleteUser(username) {
-    const { game, level } = getFilters();
+    if (!confirm(`Remove ${username} from this leaderboard?`)) return;
 
-    await fetch(`/delete?username=${username}&game=${game}&level=${level}`);
-    loadLeaderboard();
+    const { game, level } = getFilters();
+    const params = new URLSearchParams({ username, game, level });
+
+    try {
+        await fetch(`/delete?${params}`, { method: "DELETE" });
+        loadLeaderboard();
+    } catch (err) {
+        setStatus(false);
+    }
 }
 
-async function loadLeaderboard() {
-    const { game, level } = getFilters();
+function renderList(data) {
+    listEl.replaceChildren();
 
-    const status = document.getElementById("status");
-    status.innerText = "🔄 Updating...";
-
-    const res = await fetch(`/top?game=${game}&level=${level}`);
-    const data = await res.json();
-
-    const list = document.getElementById("list");
-    list.innerHTML = "";
+    if (data.length === 0) {
+        const li = document.createElement("li");
+        li.className = "empty";
+        li.textContent = "No scores yet. Add the first one!";
+        listEl.appendChild(li);
+        return;
+    }
 
     data.forEach((user, index) => {
         const li = document.createElement("li");
 
-        li.innerHTML = `
-            <span>#${index + 1} ${user.value}</span>
-            <span>${user.score}</span>
-            <button class="delete-btn" onclick="deleteUser('${user.value}')">❌</button>
-        `;
+        // textContent (not innerHTML) so player names can never run as HTML/JS
+        const name = document.createElement("span");
+        name.className = "name";
+        name.textContent = `#${index + 1} ${user.value}`;
 
-        list.appendChild(li);
+        const score = document.createElement("span");
+        score.textContent = user.score;
+
+        const del = document.createElement("button");
+        del.className = "delete-btn";
+        del.textContent = "❌";
+        del.setAttribute("aria-label", `Remove ${user.value}`);
+        del.addEventListener("click", () => deleteUser(user.value));
+
+        li.append(name, score, del);
+        listEl.appendChild(li);
     });
-
-    status.innerText = "🟢 Live";
 }
 
-// 🔄 Auto refresh every 3 sec
-function startAutoRefresh() {
-    clearInterval(autoRefreshInterval);
-    autoRefreshInterval = setInterval(loadLeaderboard, 3000);
+async function loadLeaderboard() {
+    if (isLoading) return; // don't overlap requests
+    isLoading = true;
+
+    const { game, level } = getFilters();
+    const params = new URLSearchParams({ game, level });
+
+    try {
+        const res = await fetch(`/top?${params}`);
+        if (!res.ok) throw new Error("Bad response");
+        renderList(await res.json());
+        setStatus(true);
+    } catch (err) {
+        setStatus(false);
+    } finally {
+        isLoading = false;
+    }
 }
 
-// reload on dropdown change
-document.getElementById("game").onchange = loadLeaderboard;
-document.getElementById("level").onchange = loadLeaderboard;
+// Events
+document.getElementById("addBtn").addEventListener("click", addScore);
+[usernameEl, scoreEl].forEach((el) =>
+    el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") addScore();
+    })
+);
+gameEl.addEventListener("change", loadLeaderboard);
+levelEl.addEventListener("change", loadLeaderboard);
 
-// start app
+// Start app + auto refresh
 loadLeaderboard();
-startAutoRefresh();
+setInterval(loadLeaderboard, REFRESH_MS);
 </script>
 
 </body>

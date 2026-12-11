@@ -1,69 +1,126 @@
+require("dotenv").config();
+
+const path = require("path");
 const express = require("express");
 const { createClient } = require("redis");
 
+const PORT = process.env.PORT || 3000;
+const REDIS_URL = process.env.REDIS_URL;
+
+if (!REDIS_URL) {
+    console.error("Missing REDIS_URL. Copy .env.example to .env and fill it in.");
+    process.exit(1);
+}
+
+// Only these values are accepted, so nobody can create random keys in Redis.
+// Add a new game or level here AND in the dropdowns in index.html.
+const GAMES = ["cricket", "football"];
+const LEVELS = ["national", "state", "international"];
+const MAX_USERNAME_LENGTH = 30;
+
 const app = express();
+const client = createClient({ url: REDIS_URL });
+
+client.on("error", (err) => console.error("Redis error:", err.message));
 
 app.use(express.json());
-app.use(express.static("public"));
 
-const client = createClient({
-    url: "redis://default:2oTTtVgGy5rlcFnrlKjHWuXSsT0EJJ5X@redis-11984.crce292.ap-south-1-2.ec2.cloud.redislabs.com:11984"
+// Serve only the frontend page (not the whole project folder)
+app.get("/", (req, res) => {
+    res.sendFile(path.join(__dirname, "index.html"));
 });
 
-client.connect();
+// One Redis sorted set per game + level
+const leaderboardKey = (game, level) => `leaderboard:${game}:${level}`;
 
-client.on("error", (err) => console.log("Redis Error:", err));
+const isValidBoard = (game, level) =>
+    GAMES.includes(game) && LEVELS.includes(level);
 
-// ➕ Add score
-app.get("/add", async (req, res) => {
-    const { username, score, game, level } = req.query;
+const cleanUsername = (value) =>
+    typeof value === "string" ? value.trim() : "";
 
-    if (!username || !score || !game || !level) {
-        return res.send("Provide username, score, game, level");
+// Catches errors from async routes so the server doesn't crash
+const asyncHandler = (fn) => (req, res, next) =>
+    Promise.resolve(fn(req, res, next)).catch(next);
+
+// Add or update a player's score
+app.post("/add", asyncHandler(async (req, res) => {
+    const { score, game, level } = req.body;
+    const username = cleanUsername(req.body.username);
+
+    if (!username || score === undefined || score === null || !game || !level) {
+        return res.status(400).json({ error: "Provide username, score, game, level" });
+    }
+    if (username.length > MAX_USERNAME_LENGTH) {
+        return res.status(400).json({ error: `Username must be at most ${MAX_USERNAME_LENGTH} characters` });
+    }
+    if (!isValidBoard(game, level)) {
+        return res.status(400).json({ error: "Unknown game or level" });
     }
 
-    const key = `leaderboard:${game}:${level}`;
+    const numericScore = Number(score);
+    if (String(score).trim() === "" || !Number.isFinite(numericScore)) {
+        return res.status(400).json({ error: "Score must be a number" });
+    }
 
-    await client.zAdd(key, [
-        { score: Number(score), value: username }
+    await client.zAdd(leaderboardKey(game, level), [
+        { score: numericScore, value: username }
     ]);
 
-    res.send("Score added!");
-});
+    res.json({ message: "Score added" });
+}));
 
-// 🏆 Get leaderboard
-app.get("/top", async (req, res) => {
+// Get top players (default top 5, max 50)
+app.get("/top", asyncHandler(async (req, res) => {
     const { game, level } = req.query;
 
-    if (!game || !level) {
+    if (!isValidBoard(game, level)) {
         return res.json([]);
     }
 
-    const key = `leaderboard:${game}:${level}`;
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 50);
 
-    const data = await client.zRangeWithScores(key, 0, 4, {
-        REV: true
-    });
+    const data = await client.zRangeWithScores(
+        leaderboardKey(game, level),
+        0,
+        limit - 1,
+        { REV: true }
+    );
 
     res.json(data);
-});
+}));
 
-// ❌ Delete user
-app.get("/delete", async (req, res) => {
-    const { username, game, level } = req.query;
+// Remove a player
+app.delete("/delete", asyncHandler(async (req, res) => {
+    const { game, level } = req.query;
+    const username = cleanUsername(req.query.username);
 
     if (!username || !game || !level) {
-        return res.send("Provide username, game, level");
+        return res.status(400).json({ error: "Provide username, game, level" });
+    }
+    if (!isValidBoard(game, level)) {
+        return res.status(400).json({ error: "Unknown game or level" });
     }
 
-    const key = `leaderboard:${game}:${level}`;
+    await client.zRem(leaderboardKey(game, level), username);
 
-    await client.zRem(key, username);
+    res.json({ message: "User removed" });
+}));
 
-    res.send("User removed");
+// Fallback error handler
+app.use((err, req, res, next) => {
+    console.error(err);
+    res.status(500).json({ error: "Something went wrong" });
 });
 
-// 🚀 Start server
-app.listen(3000, () => {
-    console.log("Server running on http://localhost:3000");
+async function start() {
+    await client.connect();
+    app.listen(PORT, () => {
+        console.log(`Server running on http://localhost:${PORT}`);
+    });
+}
+
+start().catch((err) => {
+    console.error("Failed to start:", err.message);
+    process.exit(1);
 });
